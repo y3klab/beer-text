@@ -1,6 +1,6 @@
 {
   "name": "beer-text",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A physics simulation, not a loop. Your headings, poured: a beer pour with foam and carbonation, in plain JS and SVG.",
   "type": "module",
   "main": "./src/beer-text.js",
