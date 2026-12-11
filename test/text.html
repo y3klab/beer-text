@@ -326,6 +326,42 @@
     return specs.some(function (f) { return f.indexOf('BeerLateFamily') >= 0; }) ? true : 'fonts asked for: ' + JSON.stringify(specs);
   });
 
+  // A web font whose stylesheet arrives after pour() (a first, uncached visit): the font check passes at once, so the
+  // letters are measured in the fallback font. When the real font lands, the letter shapes must move to where the
+  // browser now puts the letters, in the still frame and in a pour already running. Impact stands in for the late
+  // font; where it isn't installed the text never moves and the case says so instead of passing. Safari swaps an
+  // installed font in silently, with no font events, so it also tests the watch that doesn't wait for one.
+  async function lateFont(family, autoplay) {
+    var h = heading('Lager', 'font-family:' + family + ', Arial, sans-serif;letter-spacing:0.05em'), c = pour(h, { autoplay: autoplay }), done = false;
+    c.finished.then(function () { done = true; });
+    await sleep(400);
+    var was = realLeft(h, h.firstChild, 4), s = document.createElement('style'), pouring = !done;
+    s.textContent = '@font-face { font-family: ' + family + '; src: local("Impact"); }'; document.head.appendChild(s);
+    await document.fonts.load('48px ' + family, 'Lager');
+    await sleep(400);
+    var moved = Math.abs(realLeft(h, h.firstChild, 4) - was), ts = shapes()[0] ? shapes()[0].querySelectorAll('tspan') : [];
+    var off = ts.length === 5 ? Math.max.apply(null, Array.from(ts, function (t, i) { return Math.abs(+t.getAttribute('x') - realLeft(h, h.firstChild, i)); })) : NaN;
+    return { h: h, c: c, s: s, moved: moved, off: off, pouring: pouring };
+  }
+
+  await test('a font that arrives after the still frame: the letter shapes move to the real letters', async function () {
+    var r = await lateFont('BeerLateStill', false);
+    r.c.destroy(); r.s.remove();
+    if (r.moved < 1) return 'the late font never moved the text (is Impact installed?)';
+    return r.off < 1 ? true : 'letter shapes ' + r.off.toFixed(1) + 'px from the real letters (text moved ' + r.moved.toFixed(1) + 'px)';
+  });
+
+  await test('a font that arrives mid-pour: the pour restarts on the real letters and finishes', async function () {
+    var r = await lateFont('BeerLatePour', true), done = false;
+    if (!r.pouring) { r.c.destroy(); r.s.remove(); return 'the pour had already finished when the font arrived'; }
+    r.c.finished.then(function () { done = true; });
+    for (var i = 0; i < 100 && !done; i++) await sleep(100);
+    var overlay = !!r.h.querySelector('svg[data-beer-text]');
+    r.c.destroy(); r.s.remove();
+    if (r.moved < 1) return 'the late font never moved the text (is Impact installed?)';
+    return r.off < 1 && done && overlay ? true : 'letter shapes ' + r.off.toFixed(1) + 'px off, finished ' + done + ', overlay ' + overlay;
+  });
+
   await test('a very long heading keeps the plain heading; an ordinary long title still pours', async function () {
     var r = await mounted(new Array(121).join('beer '), 'font-size:12px'), big = r.overlay; r.c.destroy();
     var ok = await mounted('Poured by physics, not keyframes, at the end of a long day', 'font-size:20px'), normal = ok.overlay; ok.c.destroy();

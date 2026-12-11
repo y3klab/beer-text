@@ -145,7 +145,7 @@ export function pour(target, options) {
   var id = 'beer-text-' + (window[COUNT] = (window[COUNT] || 0) + 1) + '-';
   var G = null, lastW = 0, lastH = 0, raf = 0, t0 = 0, playing = false, sim = null, dead = false;
   var fizzRaf = 0, fizzLast = 0, fizzAcc = 0, onScreen = true, ro = null, io = null, waiter = null;
-  var saved = null, resolveFinished = null, mountRaf = 0, mountPlay = false;
+  var saved = null, resolveFinished = null, mountRaf = 0, mountPlay = false, layout = '', fontPoll = 0;
   var mqReduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)');
   var mqForced = window.matchMedia && matchMedia('(forced-colors: active)');   // system colors win: no overlay
   var reduce = !!mqReduce && mqReduce.matches;
@@ -742,10 +742,22 @@ export function pour(target, options) {
     raf = requestAnimationFrame(frame);
   }
 
+  // Where the heading's text sits, relative to the heading: a font that arrives after measuring moves it.
+  function layoutSig() {
+    var hr = target.getBoundingClientRect(), w = document.createTreeWalker(target, NodeFilter.SHOW_TEXT), r = document.createRange(), out = [], n;
+    while ((n = w.nextNode())) {
+      if (n.parentNode.closest('[data-beer-text]')) continue;
+      r.selectNodeContents(n);
+      Array.prototype.forEach.call(r.getClientRects(), function (q) { out.push(Math.round(q.left - hr.left), Math.round(q.top - hr.top), Math.round(q.width)); });
+    }
+    return out.join(',');
+  }
+
   // One queued draw at a time: a newer one replaces it, keeping a queued pour.
   function mount(andPlay) {
     if (mountRaf) { cancelAnimationFrame(mountRaf); mountRaf = 0; andPlay = andPlay || mountPlay; }
     var m = measure();
+    layout = layoutSig();
     var dpr = Math.min(2, window.devicePixelRatio || 1);
     if (!m || !(m.capH > 0) || m.W * m.H * dpr * dpr > MAX_PIXELS) { if (G) destroy(); else { want = null; settle(); } return; }   // no usable metrics or unsupported typography: the plain heading, never a broken overlay
     var next = build(m);
@@ -775,6 +787,21 @@ export function pour(target, options) {
   var onVisibility = safe(function () { if (document.hidden) { if (playing) stillFrame(); stopFizz(); } else startFizz(); });
   var onReduce = safe(function () { reduce = mqReduce.matches; if (reduce) { finish(); stopFizz(); } else startFizz(); });
   var onForced = safe(function () { if (mqForced.matches) destroy(); });
+  // The font check passes at once when the heading's web font isn't declared yet (its stylesheet still loading,
+  // as on a first, uncached visit): the letters are measured in the fallback font, and the real font then draws
+  // at those places, spaced apart, with the heading's box unchanged, so the resize observer never fires. When the
+  // text has moved, redraw; a pour in progress starts again on the new letters. Safari fires no font events for a
+  // stylesheet's fonts, so while the page loads the text is checked four times a second, until the page has
+  // loaded and no font has been loading for a second; after that, the fonts' loadingdone event (where fired).
+  function fontsMoved() { if (started && !dead && layoutSig() !== layout) { mount(playing); return true; } return false; }
+  var onFonts = safe(fontsMoved);
+  function watchFonts() {
+    var idle = 0;
+    fontPoll = setInterval(safe(function () {
+      idle = !fontsMoved() && document.readyState === 'complete' && document.fonts.status !== 'loading' ? idle + 1 : 0;
+      if (idle >= 4 || dead) { clearInterval(fontPoll); fontPoll = 0; }
+    }), 250);
+  }
 
   // Public controls.
   // Before the first draw, or while a draw is queued, a replay() or finish() is remembered and honored then.
@@ -790,7 +817,7 @@ export function pour(target, options) {
     if (dead) return;
     dead = true; playing = false;
     try {
-      cancelAnimationFrame(raf); cancelAnimationFrame(mountRaf); stopFizz();
+      cancelAnimationFrame(raf); cancelAnimationFrame(mountRaf); stopFizz(); clearInterval(fontPoll);
       if (ro) ro.disconnect();
       if (io) io.disconnect();
       if (waiter) waiter.disconnect();
@@ -814,6 +841,7 @@ export function pour(target, options) {
   function listen(how) {
     if (mqReduce && mqReduce[how]) mqReduce[how]('change', onReduce);
     if (mqForced && mqForced[how]) mqForced[how]('change', onForced);
+    if (document.fonts[how]) document.fonts[how]('loadingdone', onFonts);
   }
   document.addEventListener('visibilitychange', onVisibility);
   listen('addEventListener');
@@ -830,6 +858,7 @@ export function pour(target, options) {
     if (started) return;
     started = true;
     mount(andPlay);
+    watchFonts();
     lastW = target.clientWidth; lastH = target.clientHeight;
     if ('ResizeObserver' in window) {
       ro = new ResizeObserver(safe(function () {
